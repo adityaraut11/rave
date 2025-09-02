@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VIP Access — Secret Rave</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#0a0a0a;color:#eee;font-family:Inter,system-ui,Arial}
+  .wrap{min-height:100vh;display:grid;place-items:center}
+  .card{width:min(520px,92vw);background:#121212;border:1px solid #2a2a2a;border-radius:16px;padding:22px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+  label{font-size:14px;color:#bbb}
+  input{width:100%;padding:12px 14px;margin-top:6px;margin-bottom:14px;border-radius:10px;border:1px solid #333;background:#1b1b1b;color:#fff}
+  button{width:100%;padding:12px 14px;border-radius:10px;border:0;background:#6bff7a;color:#0b0b0b;font-weight:800;cursor:pointer}
+  .hint{font-size:12px;color:#888;margin-top:8px}
+  .err{background:#240b0b;border:1px solid #5a1b1b;color:#ffd1d1;padding:8px 10px;border-radius:8px;margin:10px 0;display:none}
+  .invite{display:none;position:relative;min-height:100vh}
+  /* Watermark overlay */
+  .wm{position:fixed;inset:0;pointer-events:none;z-index:9999;color:rgba(255,255,255,.12);
+      font-weight:900;letter-spacing:.12em;text-transform:uppercase;
+      transform:rotate(-24deg);font-size:10vw;display:grid;place-items:center;text-align:center;line-height:1.1}
+  /* Hero */
+  .hero{position:relative;height:100vh;background:
+    radial-gradient(800px 400px at 20% 10%, #2b0040 0%, transparent 60%),
+    radial-gradient(600px 600px at 80% 30%, #00224a 0%, transparent 60%),
+    radial-gradient(900px 900px at 50% 80%, #0b3b22 0%, transparent 60%), #000;}
+  .hero-inner{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
+  h1{font-size: clamp(28px, 6vw, 64px);margin:0}
+  .pill{display:inline-block;border:1px solid #3a3a3a;border-radius:999px;padding:8px 12px;margin:6px}
+  .cta .pill{border-color:#6bff7a;color:#6bff7a}
+  /* Print kill */
+  @media print { body { display:none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="gate">
+  <div class="card">
+    <h2>VIP Link Validation</h2>
+    <div class="err" id="err"></div>
+    <label>Enter your full name (as shared)</label>
+    <input id="name" type="text" placeholder="e.g., Neha S" autocomplete="off" />
+    <label>Token (auto-filled from link)</label>
+    <input id="token" type="text" placeholder="e.g., K7Q9XM" autocomplete="off" />
+    <button id="validate">Validate</button>
+    <div class="hint">Links are single-use. Mismatched names are rejected.</div>
+  </div>
+</div>
+
+<!-- OTP Gate (rotating per access) -->
+<div class="wrap" id="otpGate" style="display:none">
+  <div class="card">
+    <h2>One-Time Password</h2>
+    <p>Type the OTP shown below to proceed.</p>
+    <div style="font-size:28px;font-weight:900;letter-spacing:.2em;background:#0f1d12;border:1px solid #224a2e;color:#b6ffbf;padding:10px 12px;border-radius:10px;text-align:center" id="otpDisplay">----</div>
+    <input id="otpInput" type="text" placeholder="Enter OTP" autocomplete="off" />
+    <button id="unlock">Unlock Invite</button>
+    <div class="hint">Do not share. Watermarking active.</div>
+  </div>
+</div>
+
+<!-- Invite -->
+<div class="invite" id="invite">
+  <div class="wm" id="wmText"></div>
+  <section class="hero">
+    <div class="hero-inner">
+      <div>
+        <h1 id="evtTitle">Secret Event</h1>
+        <div class="pill" id="evtDate">Date/Time</div>
+        <div class="pill" id="evtCity">City/Location</div>
+        <div class="pill" id="evtGenres">Genres</div>
+        <div class="cta"><span class="pill">Entry by name only</span><span class="pill">Location shared 2h prior</span></div>
+      </div>
+    </div>
+  </section>
+  <section style="padding:28px;max-width:760px;margin:auto">
+    <h3>Access Protocol</h3>
+    <ul id="evtNotes"></ul>
+  </section>
+</div>
+
+<script>
+  // CONFIG: paste your Apps Script Web App URL here
+  const GAS_URL = 'https://script.google.com/macros/s/AKfycbwOq96-7GsMYKeDYknPKwtDqxrR4D9WDocnj1TpriUV78_CUJZ-ZBusGOkxV1rZ1JFS/exec';
+
+  // Fill token from URL ?token=XYZ (guests click personalized link)
+  const params = new URLSearchParams(location.search);
+  const tokenParam = params.get('token') || '';
+  if (tokenParam) document.getElementById('token').value = tokenParam;
+
+  // Deterrents (non-enforceable but discouraging)
+  document.addEventListener('contextmenu', e => e.preventDefault());
+  document.addEventListener('selectstart', e => e.preventDefault());
+  document.addEventListener('dragstart', e => e.preventDefault());
+  document.addEventListener('copy', e => { e.preventDefault(); alert('Copy disabled.'); });
+  document.addEventListener('keydown', e => {
+    const k = e.key.toLowerCase();
+    if (k === 'printscreen' || (e.ctrlKey||e.metaKey) && ['p','s','u'].includes(k)) {
+      e.preventDefault(); e.stopPropagation(); alert('Screenshots/printing disabled for this invite.');
+    }
+  });
+
+  let session = { name:'', token:'', otp:'', event:null };
+
+  function showErr(msg){
+    const el = document.getElementById('err');
+    el.textContent = msg;
+    el.style.display = 'block';
+  }
+
+  document.getElementById('validate').addEventListener('click', async () => {
+    document.getElementById('err').style.display = 'none';
+    const name = (document.getElementById('name').value || '').trim();
+    const token = (document.getElementById('token').value || '').trim();
+    if (!name || !token) return showErr('Please enter your name and token.');
+
+    try {
+      const res = await fetch(GAS_URL, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ name, token })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        const msg = ({
+          TOKEN_INVALID:'Invalid or unknown link.',
+          NAME_MISMATCH:'Name does not match our list.',
+          ALREADY_USED:'This link has already been used.',
+          TOKEN_EXPIRED:'This invite has expired.'
+        })[data.code] || data.message || 'Access denied.';
+        return showErr(msg);
+      }
+      // Success – store session + show OTP gate
+      session = { name, token, otp: data.otp, event: data.event, watermark: data.watermark };
+      document.getElementById('gate').style.display = 'none';
+      document.getElementById('otpGate').style.display = 'grid';
+      document.getElementById('otpDisplay').textContent = data.otp;
+    } catch (e) {
+      showErr('Server unavailable. Try again later.');
+    }
+  });
+
+  document.getElementById('unlock').addEventListener('click', () => {
+    const typed = (document.getElementById('otpInput').value || '').trim().toUpperCase();
+    if (typed !== (session.otp || '').toUpperCase()) {
+      alert('Incorrect OTP.');
+      return;
+    }
+    // Render invite with watermark
+    document.getElementById('otpGate').style.display = 'none';
+    document.getElementById('invite').style.display = 'block';
+    document.getElementById('wmText').textContent = session.watermark || `${session.name} • ${session.token}`;
+    const ev = session.event || {};
+    document.getElementById('evtTitle').textContent = ev.title || 'Secret Event';
+    document.getElementById('evtDate').textContent = ev.date_text || '';
+    document.getElementById('evtCity').textContent = ev.city || '';
+    document.getElementById('evtGenres').textContent = ev.genres || '';
+    const notes = ev.notes || [];
+    const ul = document.getElementById('evtNotes');
+    ul.innerHTML = notes.map(n => `<li>${n}</li>`).join('');
+  });
+</script>
+</body>
+</html>
